@@ -3,7 +3,7 @@
 from json import loads
 from jurialmunkey.ftools import cached_property
 from jurialmunkey.futils import load_filecontent
-from resources.lib.skinsettings.grouplist import GroupListControl, ListedGroup
+from resources.lib.skinsettings.grouplist import DialogGroup, GroupClickButton, GroupListControl, ListedGroup
 from resources.lib.skinsettings.items import (
     ButtonSetting,
     DefinitionEntries,
@@ -13,6 +13,7 @@ from resources.lib.skinsettings.items import (
     link_settings,
 )
 from resources.lib.skinsettings.search import SearchDisabled, get_search
+from resources.lib.skinsettings.viewbounds import BottomViewBound, TopViewBound
 
 
 class SkinSettingsDefinition:
@@ -85,6 +86,14 @@ class SkinSettingsDefinition:
         ])
 
     @cached_property
+    def search_labels(self):
+        """Hidden labels holding the text that the search matches for each setting."""
+        return self.get_search_labels()
+
+    def get_search_labels(self):
+        return self.search.get_search_labels(self.settings)
+
+    @cached_property
     def layout(self):
         """Search controls, then group labels followed by their settings, ordered by category, group and setting."""
         return self.get_layout()
@@ -99,6 +108,14 @@ class SkinSettingsDefinition:
 
     def get_ordered_settings(self):
         return sorted(self.settings, key=lambda setting: setting.order)
+
+    @cached_property
+    def view_bounds(self):
+        """Off-screen lists of the focusable settings in view, whose first items are the top and bottom settings."""
+        return self.get_view_bounds()
+
+    def get_view_bounds(self):
+        return [bound_class(self.ordered_settings) for bound_class in (TopViewBound, BottomViewBound)]
 
     @cached_property
     def controls(self):
@@ -121,16 +138,52 @@ class GroupListDefinition(SkinSettingsDefinition):
         return GroupListControl()
 
     @cached_property
+    def group_click(self):
+        return GroupClickButton()
+
+    @cached_property
     def ordered_groups(self):
-        """Groups in the order their settings appear in the settings list."""
+        """Groups with settings in the order their settings appear in the settings list. Groups without settings are
+        never in view so the group list leaves them out."""
         return self.get_ordered_groups()
 
     def get_ordered_groups(self):
-        return tuple(sorted(self.groups, key=lambda group: group.order))
+        # Reading the settings adds them to their groups, which the group list items need.
+        return tuple(dict.fromkeys(setting.group for setting in self.ordered_settings))
+
+    @cached_property
+    def group_views(self):
+        """Off-screen lists of the settings in view for each group."""
+        return self.get_group_views()
+
+    def get_group_views(self):
+        return [group.view for group in self.ordered_groups]
+
+    @cached_property
+    def group_list_items(self):
+        """Static items of the group list, in the order the list shows them."""
+        return self.get_group_list_items()
+
+    def get_group_list_items(self):
+        return [
+            item
+            for group in self.ordered_groups
+            for item in group.list_items
+        ]
 
     def get_layout(self):
         return self.search.list_items + self.ordered_settings
 
     def get_control_items(self):
         items = self.categories + self.search.list_items + self.search.placed_items + self.settings
-        return items + [self.group_list]
+        return items + [self.group_list, self.group_click]
+
+
+class GroupDialogDefinition(GroupListDefinition):
+    """Definition of the dialog group mode, whose groups show their settings in a dialog or act as their setting."""
+
+    group_class = DialogGroup
+
+    def get_view_bounds(self):
+        # The settings window lists no settings and each group dialog holds only its own, so the skin needs no bounds.
+        return []

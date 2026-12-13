@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 # License: GPL v.3 https://www.gnu.org/copyleft/gpl.html
+import xml.etree.ElementTree as ET
 import xbmcvfs
 from jurialmunkey.ftools import cached_property
-from resources.lib.scriptwindow.template import ScriptWindowTemplate
+from resources.lib.scriptwindow.template import ScriptWindowTemplate, TemplateControl
 
 
 class SkinSettingsTemplate(ScriptWindowTemplate):
@@ -20,6 +21,9 @@ class SkinSettingsTemplate(ScriptWindowTemplate):
         'tags': '17',
         'scope': '18',
     }
+    # The off-screen lists sit outside the window but stay visible, as hidden containers stop updating their items.
+    offscreen_position = {'left': '-10000', 'top': '-10000', 'width': '1', 'height': '1'}
+    offscreen_layouts = ('itemlayout', 'focusedlayout')
     # Kodi hides its default template controls in native settings windows so the script removes them.
     # The script also removes its tags and scope buttons when the definition does not use them.
     default_ids = ('7', '8', '9', '10', '11', '12', '13', '14', '15', '17', '18')
@@ -65,6 +69,57 @@ class SkinSettingsTemplate(ScriptWindowTemplate):
     def get_list_elements(self):
         return {self.category_list_id: self.category_elements, self.settings_list_id: self.settings_elements}
 
+    @staticmethod
+    def get_search_label_element(search_label):
+        # Written by the script rather than cloned from the skin because the label is never shown.
+        element = ET.Element('control', {'type': 'label', 'id': str(search_label.control_id)})
+        ET.SubElement(element, 'visible').text = 'false'
+        ET.SubElement(element, 'label').text = search_label.label
+        return element
+
+    @cached_property
+    def search_label_elements(self):
+        """Hidden labels that the search conditions of the settings read, in the window that evaluates them."""
+        return self.get_search_label_elements()
+
+    def get_search_labels(self):
+        return self.definition.search_labels
+
+    def get_search_label_elements(self):
+        return [self.get_search_label_element(search_label) for search_label in self.get_search_labels()]
+
+    @staticmethod
+    def get_static_item_element(item):
+        element = ET.Element('item')
+        element.extend(TemplateControl.get_override_element(*tag) for tag in item.tags)
+        return element
+
+    def get_content_element(self, items):
+        element = ET.Element('content')
+        element.extend(self.get_static_item_element(item) for item in items)
+        return element
+
+    def get_offscreen_list_element(self, offscreen_list):
+        element = ET.Element('control', {'type': 'list', 'id': str(offscreen_list.control_id)})
+        element.extend(
+            TemplateControl.get_override_element(tag, text, {})
+            for tag, text in self.offscreen_position.items()
+        )
+        element.extend(ET.Element(tag, {'width': '1', 'height': '1'}) for tag in self.offscreen_layouts)
+        element.append(self.get_content_element(offscreen_list.items))
+        return element
+
+    @cached_property
+    def offscreen_list_elements(self):
+        """Off-screen lists, which go first so Kodi updates them before the controls that read them."""
+        return self.get_offscreen_list_elements()
+
+    def get_offscreen_lists(self):
+        return self.definition.view_bounds
+
+    def get_offscreen_list_elements(self):
+        return [self.get_offscreen_list_element(offscreen_list) for offscreen_list in self.get_offscreen_lists()]
+
     def get_document(self):
         # Elements are cloned from the default templates before those are removed.
         list_elements = self.list_elements
@@ -72,6 +127,9 @@ class SkinSettingsTemplate(ScriptWindowTemplate):
         self.configure_placed_items()
         for control_id, elements in list_elements.items():
             self.controls[control_id].element.extend(elements)
+        controls = self.root.find('controls')
+        controls[0:0] = self.offscreen_list_elements
+        controls.extend(self.search_label_elements)
         return self.root
 
 
@@ -79,6 +137,38 @@ class SettingsCategoryTemplate(SkinSettingsTemplate):
     """Builds the scripted window from the skin's SettingsCategory.xml when the skin has no script template."""
 
     filename = 'SettingsCategory.xml'
+
+
+class GroupListTemplate(SkinSettingsTemplate):
+    """Builds the settings window of the group list modes. Kodi fills the group list from the static items written for
+    each group, which read the off-screen lists written for the settings of each group.
+
+    Elements are written by the script rather than cloned from the skin because the skin only places the group list.
+    """
+
+    group_list_id = '21'
+
+    def get_offscreen_lists(self):
+        return self.definition.group_views + super().get_offscreen_lists()
+
+    @staticmethod
+    def get_click_element(button):
+        element = ET.Element('control', {'type': 'button', 'id': str(button.control_id)})
+        ET.SubElement(element, 'visible').text = 'false'
+        return element
+
+    def fill_group_list(self):
+        # The script writes the content of the group list, replacing any content that the skin gave it.
+        element = self.controls[self.group_list_id].element
+        for content in element.findall('content'):
+            element.remove(content)
+        element.append(self.get_content_element(self.definition.group_list_items))
+
+    def get_document(self):
+        root = super().get_document()
+        self.fill_group_list()
+        root.find('controls').append(self.get_click_element(self.definition.group_click))
+        return root
 
 
 class RequiredTemplateMixin:
@@ -90,7 +180,7 @@ class RequiredTemplateMixin:
         return super().get_root()
 
 
-class GroupDialogWindowTemplate(RequiredTemplateMixin, SkinSettingsTemplate):
+class GroupDialogWindowTemplate(RequiredTemplateMixin, GroupListTemplate):
     """Builds the settings window of the dialog group mode, which lists the categories but not their settings."""
 
     def get_list_elements(self):
@@ -98,13 +188,20 @@ class GroupDialogWindowTemplate(RequiredTemplateMixin, SkinSettingsTemplate):
 
 
 class GroupDialogTemplate(RequiredTemplateMixin, SkinSettingsTemplate):
-    """Builds the dialog that shows the settings of the group opened from the settings window."""
+    """Builds the dialog that shows the settings of a group opened from the settings window."""
 
     filename = 'script-skinvariables-skinsettings-dialog.xml'
 
+    def __init__(self, folder, definition, group):
+        super().__init__(folder, definition)
+        self.group = group
+
     def get_settings_elements(self):
-        # Search controls stay in the settings window, so the dialog only lists settings.
-        return [self.get_element(setting) for setting in self.definition.ordered_settings]
+        # Search controls stay in the settings window, so the dialog only lists the settings of the group.
+        return [self.get_element(setting) for setting in self.group.settings]
+
+    def get_search_labels(self):
+        return self.definition.search.get_search_labels(self.group.settings)
 
     def get_list_elements(self):
         return {self.settings_list_id: self.settings_elements}
